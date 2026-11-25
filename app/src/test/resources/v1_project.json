@@ -1,0 +1,76 @@
+{
+    "id": "9c77bad4",
+    "name": "Session Nov 20, 2026",
+    "createdAt": 1795189198367,
+    "modifiedAt": 1795189350135,
+    "bpm": 120.0,
+    "tracks": [
+        {
+            "id": "188b91fd",
+            "name": "Beat",
+            "kind": "BEAT",
+            "gainDb": 0.0,
+            "muted": false,
+            "solo": false,
+            "clips": [
+                {
+                    "id": "619ca76d",
+                    "file": "testbeat.wav",
+                    "name": "testbeat",
+                    "start": 0,
+                    "offset": 0,
+                    "length": 1152000,
+                    "sourceFrames": 1152000,
+                    "channels": 2
+                }
+            ],
+            "color": 0
+        },
+        {
+            "id": "51986618",
+            "name": "Vocal 1",
+            "kind": "VOCAL",
+            "gainDb": 0.0,
+            "muted": false,
+            "solo": false,
+            "clips": [
+                {
+                    "id": "1fcfc85f",
+                    "file": "Vocal 1 take 1.wav",
+                    "name": "Take 1",
+                    "start": 0,
+                    "offset": 2844,
+                    "length": 2060916,
+                    "sourceFrames": 2063760,
+                    "channels": 1
+                }
+            ],
+            "color": 1
+        },
+        {
+            "id": "6d08f490",
+            "name": "Vocal 2",
+            "kind": "VOCAL",
+            "gainDb": 0.0,
+            "muted": false,
+            "solo": false,
+            "clips": [
+                {
+                    "id": "9769b3fc",
+                    "file": "Vocal 2 take 2.wav",
+                    "name": "Take 2",
+                    "start": 0,
+                    "offset": 1584,
+                    "length": 1396896,
+                    "sourceFrames": 1398480,
+                    "channels": 1
+                }
+            ],
+            "color": 2
+        }
+    ],
+    "armedTrackId": "6d08f490",
+    "takeCounter": 2,
+    "pendingTake": null,
+    "formatVersion": 1
+}

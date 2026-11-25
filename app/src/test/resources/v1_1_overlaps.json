@@ -1,0 +1,50 @@
+{
+    "id": "c0ffee11",
+    "name": "Verse takes (1.1)",
+    "createdAt": 1795300000000,
+    "modifiedAt": 1795300500000,
+    "bpm": 92.0,
+    "tracks": [
+        {
+            "id": "beat0001",
+            "name": "Beat",
+            "kind": "BEAT",
+            "gainDb": -3.0,
+            "muted": false,
+            "solo": false,
+            "clips": [
+                { "id": "b1", "file": "beat.wav", "name": "beat", "start": 0, "offset": 0, "length": 480000, "sourceFrames": 480000, "channels": 1 }
+            ],
+            "color": 0
+        },
+        {
+            "id": "voc00001",
+            "name": "Vocal 1",
+            "kind": "VOCAL",
+            "gainDb": 0.0,
+            "muted": false,
+            "solo": false,
+            "clips": [
+                { "id": "t1", "file": "Vocal 1 take 1.wav", "name": "Take 1", "start": 48000, "offset": 0, "length": 288000, "sourceFrames": 288000, "channels": 1 },
+                { "id": "t2", "file": "Vocal 1 take 2.wav", "name": "Take 2", "start": 96000, "offset": 4800, "length": 96000, "sourceFrames": 120000, "channels": 1 },
+                { "id": "t3", "file": "Vocal 1 take 3.wav", "name": "Take 3", "start": 288000, "offset": 0, "length": 96000, "sourceFrames": 96000, "channels": 1 }
+            ],
+            "color": 1
+        },
+        {
+            "id": "voc00002",
+            "name": "Vocal 2",
+            "kind": "VOCAL",
+            "gainDb": -1.5,
+            "muted": true,
+            "solo": false,
+            "clips": [],
+            "color": 2
+        }
+    ],
+    "armedTrackId": "voc00001",
+    "takeCounter": 3,
+    "pendingTake": null,
+    "crossfadeMs": 25,
+    "formatVersion": 1
+}
