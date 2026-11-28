@@ -110,7 +110,7 @@ class UiTest {
         return Clip(newId(), file, name, (startSec * SAMPLE_RATE).toLong(), 0, n, n, 1)
     }
 
-    /** Like the user's project: the old app put each take recorded over another on a new track. Plus spare tracks. */
+    /** Like a project from an older version: the old app put each take recorded over another on a new track. Plus spare tracks. */
     private fun oldStyleProject(): Project {
         val root = File(app.getExternalFilesDir(null) ?: app.filesDir, "projects")
         val store = ProjectStore(root)

@@ -1,0 +1,24 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests and release APK
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest assembleRelease
+      - name: The release APK must not ask for network access
+        run: |
+          aapt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt"
+          "$aapt" dump permissions app/build/outputs/apk/release/app-release.apk | tee permissions.txt
+          ! grep -q android.permission.INTERNET permissions.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rec_booth-release-apk
+          path: app/build/outputs/apk/release/app-release.apk

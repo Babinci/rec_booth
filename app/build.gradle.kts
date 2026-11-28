@@ -13,7 +13,7 @@ android {
         applicationId = "app.booth"
         minSdk = 29
         targetSdk = 34
-        // -Pbooth.versionCode / -Pbooth.versionName build a test fixture (e.g. a next-code APK for an isolated hub)
+        // -Pbooth.versionCode / -Pbooth.versionName build a test fixture (e.g. a next-code APK for an upgrade test)
         versionCode = (project.findProperty("booth.versionCode") as String?)?.toInt() ?: 7
         versionName = (project.findProperty("booth.versionName") as String?) ?: "1.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -111,6 +111,9 @@ rec_booth has no effects, pan or automation, so nothing of that kind is lost. Vo
 overlapping takes and crossfades, loops, record passes, comps, all exports, latency measurement, project-format
 migration, and the real UI driven by touch under Robolectric.
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the same suite and builds the release APK on every push and pull
+request. It fails if the APK asks for network access, and it keeps the APK as a download.
+
 `tools/` has the end-to-end scripts used on an Android 14 emulator started with `QEMU_AUDIO_DRV=wav`:
 `e2e_background.sh` (record, switch apps, rotate, return), `e2e_loop.sh`, `e2e_takes.sh`, `e2e_passes.sh` and
 `e2e_comp.sh`. There are also helpers to make a test beat (`make_test_beat.py`), check that a captured take has
