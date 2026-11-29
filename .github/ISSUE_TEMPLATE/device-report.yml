@@ -1,0 +1,59 @@
+name: Device / latency report
+description: How well takes line up on your phone and headphones, speaker or microphone
+title: "[device] <phone model> + <headphones/speaker/mic>"
+labels: ["device-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! These reports build a table of which phones and outputs need which offset.
+        Please don't attach recordings of other people or copyrighted beats. A take of you counting over the test beat is ideal.
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model and Android version
+      placeholder: "e.g. Galaxy A54, Android 14"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rec_booth version
+      description: Android Settings → Apps → rec_booth shows it at the bottom
+    validations:
+      required: true
+  - type: dropdown
+    id: output
+    attributes:
+      label: What you listened on
+      options:
+        - Wired headphones
+        - Bluetooth headphones / earbuds
+        - Bluetooth speaker
+        - Phone speaker
+        - USB audio interface
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Output / microphone model (and Bluetooth codec if you know it)
+      placeholder: "e.g. Sony WH-1000XM4, AAC"
+  - type: input
+    id: offset
+    attributes:
+      label: Offset rec_booth measured (ms) and the offset that sounded right
+      placeholder: "measured 212 ms, sounded right at 225 ms"
+  - type: dropdown
+    id: steady
+    attributes:
+      label: Did the offset stay the same through a long take?
+      options:
+        - Yes, steady
+        - No, it drifted or jumped
+        - Didn't check
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Steps, screenshots of the input strip, or an exported REAPER project without your vocals.

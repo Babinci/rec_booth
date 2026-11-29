@@ -139,7 +139,21 @@ app/src/main/java/app/booth/
 tools/      emulator end-to-end scripts and audio check helpers
 ```
 
+## Phone and computer: what runs where
+
+rec_booth does the part that has to happen on the phone: playing the beat, recording the take, putting it in the
+right place, and exporting a project. It does no AI processing and sends nothing anywhere. Cleaning up a phone
+vocal (beat bleed from a speaker, room echo, noise) needs far more compute than a phone has, so that runs on a
+computer, on the exported REAPER project. A companion desktop tool for that, vocal-prep, is being prepared for
+release.
+
+## Reporting your device
+
+Latency differs a lot between phones and between wired, Bluetooth and USB audio. If takes land early or late on
+your setup, please open a **Device / latency report** issue (the form asks for phone, output, measured offset and
+the offset that sounded right).
+
 ## License
 
-MIT, see [LICENSE](LICENSE). Dependencies are AndroidX, Jetpack Compose and Kotlin libraries (Apache 2.0);
+Apache License 2.0, see [LICENSE](LICENSE). Dependencies are AndroidX, Jetpack Compose and Kotlin libraries (Apache 2.0);
 tests use JUnit 4 (EPL 1.0) and Robolectric (MIT). No third-party audio, samples or model weights are included.
