@@ -1,0 +1,9 @@
+name = "recbooth_formal"
+defaultTargets = ["RecBooth", "crosscheck"]
+
+[[lean_lib]]
+name = "RecBooth"
+
+[[lean_exe]]
+name = "crosscheck"
+root = "CrossCheck"

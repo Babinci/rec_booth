@@ -80,6 +80,10 @@ data class TakeResult(
     val inputDevice: InputDevice?,
     val output: OutputStatus,
     val silencedDuringTake: Boolean,
+    /** Every reading of the two hardware clocks made during the take (five a second), for [ReportedDelay]. */
+    val reported: List<ReportedDelay.Sample> = emptyList(),
+    /** Take frames at which Android moved playback to another output device. */
+    val routeChanges: List<Long> = emptyList(),
 )
 
 interface EngineListener {
@@ -368,12 +372,18 @@ class AudioEngine(private val context: Context) {
         val done = CountDownLatch(1)
         var frames = 0L
         val estimates = ArrayList<Double>() // timeline frame of the take's first sample, sampled repeatedly
+        val sampleFrames = ArrayList<Long>() // how far into the take each of those readings was made
+        val routeChanges = ArrayList<Long>()
         var measured = 0
         var estimated = 0
         var lastSampleAt = 0L
         var lastCheckpointAt = 0L
         var underrunsAtStart = 0
         var firstReadNanos = 0L
+        /** A session (no playback of ours): the clock the take is placed by, monotonic ns → timeline frame. */
+        var sessionClock: ((Double) -> Double?)? = null
+        var sessionHardware: () -> Boolean = { false }
+        var sessionOrigin = 0L
     }
 
     private inner class InputSession(val record: AudioRecord, val source: Int) : Thread("booth-input") {
@@ -442,6 +452,24 @@ class AudioEngine(private val context: Context) {
          * out: which output frame is presented at a given time, from AudioTrack's timestamp
          */
         private fun sampleAlignment(t: TakeState, readNanos: Long, n: Int) {
+            t.sessionClock?.let { clock ->
+                // A session: nothing of ours plays. The other recording (what the phone plays) is the clock.
+                var measured = true
+                val tStartNs: Double = if (record.getTimestamp(tsIn, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && tsIn.nanoTime > 0) {
+                    tsIn.nanoTime + (t.startInFrame - tsIn.framePosition) * NS_PER_FRAME
+                } else {
+                    measured = false
+                    readNanos - (inFrames + n - t.startInFrame) * NS_PER_FRAME
+                }
+                val timeline = clock(tStartNs) ?: return
+                if (!t.sessionHardware()) measured = false
+                synchronized(t.estimates) {
+                    t.estimates.add(timeline)
+                    t.sampleFrames.add(t.frames)
+                    if (measured) t.measured++ else t.estimated++
+                }
+                return
+            }
             val out = output ?: return
             if (!out.playing) return
             // A take lies on the straight timeline. Recording from a looping Play first switches playback to straight
@@ -469,6 +497,7 @@ class AudioEngine(private val context: Context) {
             val timeline = epoch.unwrapped(outFrame)
             synchronized(t.estimates) {
                 t.estimates.add(timeline)
+                t.sampleFrames.add(t.frames)
                 if (measured) t.measured++ else t.estimated++
             }
         }
@@ -625,7 +654,11 @@ class AudioEngine(private val context: Context) {
                 lastWriteNanos = System.nanoTime()
                 if (++blocks % 32 == 1) {
                     val id = track.routedDevice?.id ?: -1
-                    if (id != routedId) { routedId = id; main.post { refreshOutputStatus() } }
+                    if (id != routedId) {
+                        // playback moved to another device mid-take (a reconnect, a second pair of headphones)
+                        if (routedId != -1) input?.take?.let { t -> synchronized(t.estimates) { t.routeChanges.add(t.frames) } }
+                        routedId = id; main.post { refreshOutputStatus() }
+                    }
                 }
             }
             runCatching { track.pause(); track.flush() }
@@ -657,6 +690,7 @@ class AudioEngine(private val context: Context) {
     /** Monitoring needs the output stream running even when the transport is stopped. */
     fun updateMonitoring() {
         refreshOutputStatus()
+        if (inSession) return // nothing of ours plays during a session
         val want = monitorEnabled && !monitorBlocked && input != null
         val o = output
         if (want) {
@@ -669,7 +703,34 @@ class AudioEngine(private val context: Context) {
     // ------------------------------------------------------------------ transport
 
     /** Timeline position to show: the frame you are hearing right now. */
-    fun position(): Long = output?.takeIf { it.playing }?.audiblePosition() ?: stoppedPosition
+    fun position(): Long {
+        input?.take?.let { t -> if (t.sessionClock != null) return t.sessionOrigin + t.frames }
+        return output?.takeIf { it.playing }?.audiblePosition() ?: stoppedPosition
+    }
+
+    /** True while a session take runs: nothing of ours plays, another app's playback is being recorded beside it. */
+    val inSession: Boolean get() = input?.take?.sessionClock != null
+
+    /**
+     * Begin a session take into [file]: the microphone records, rec_booth plays nothing and takes no audio focus, so
+     * another app can go on playing. [clock] gives the timeline frame for a moment of the monotonic clock (from the
+     * recording of what the phone plays, whose first frame sits at [origin]).
+     */
+    fun recordSession(file: File, origin: Long, clock: (Double) -> Double?, hardware: () -> Boolean, maxFrames: Long): Boolean {
+        val s = input ?: return false
+        if (s.take != null || transport != Transport.STOPPED) return false
+        val t = try { TakeState(file) } catch (e: Exception) { Log.e(TAG, "cannot create take file", e); return false }
+        t.frameLimit = maxFrames
+        t.sessionClock = clock; t.sessionHardware = hardware; t.sessionOrigin = origin
+        livePeaks.reset()
+        stopOutput() // monitoring off: our own sound must not play over the other app
+        abandonFocus()
+        playStartPosition = origin
+        stoppedPosition = origin
+        s.take = t
+        setTransport(Transport.RECORDING, StopReason.USER)
+        return true
+    }
 
     val recordStartPosition: Long get() = playStartPosition
 
@@ -783,7 +844,13 @@ class AudioEngine(private val context: Context) {
     private fun buildResult(t: TakeState, reason: StopReason, underruns: Int, s: InputSession): TakeResult {
         val est: List<Double>
         val measured: Boolean
-        synchronized(t.estimates) { est = t.estimates.toList(); measured = t.measured > 0 && t.measured >= t.estimated }
+        val reported: List<ReportedDelay.Sample>
+        val routeChanges: List<Long>
+        synchronized(t.estimates) {
+            est = t.estimates.toList(); measured = t.measured > 0 && t.measured >= t.estimated
+            reported = if (t.estimated == 0) est.indices.map { ReportedDelay.Sample(t.sampleFrames[it], est[it]) } else emptyList()
+            routeChanges = t.routeChanges.toList()
+        }
         val frames = runCatching { Wav.readInfo(t.file).frames }.getOrDefault(t.frames)
         var start = playStartPosition.toDouble()
         var jitter = 0.0
@@ -802,7 +869,8 @@ class AudioEngine(private val context: Context) {
             file = t.file, frames = frames, startFrame = Math.round(start),
             quality = if (measured) TimingQuality.MEASURED else TimingQuality.ESTIMATED,
             jitterMs = jitter, driftMs = drift, underruns = underruns.coerceAtLeast(0), reason = reason,
-            inputDevice = s.device, output = outputStatus, silencedDuringTake = t.silenced,
+            inputDevice = s.device, output = if (t.sessionClock != null) likelyOutput() else outputStatus, silencedDuringTake = t.silenced,
+            reported = reported, routeChanges = routeChanges,
         )
     }
 
@@ -829,7 +897,11 @@ class AudioEngine(private val context: Context) {
     private fun abandonFocus() { runCatching { am.abandonAudioFocusRequest(focusRequest) } }
 
     /** Headphones were unplugged ("becoming noisy"): never let the beat blast out of the speaker mid-take. */
-    fun onBecomingNoisy() { if (transport != Transport.STOPPED) finishTransport(StopReason.OUTPUT_CHANGED) }
+    fun onBecomingNoisy() {
+        // in a session the other app decides what happens to its playback; the recording goes on and notes the moment
+        input?.take?.let { t -> if (t.sessionClock != null) { synchronized(t.estimates) { t.routeChanges.add(t.frames) }; return } }
+        if (transport != Transport.STOPPED) finishTransport(StopReason.OUTPUT_CHANGED)
+    }
 }
 
 /** Single-producer single-consumer ring carrying the live mic signal to the output for monitoring. */

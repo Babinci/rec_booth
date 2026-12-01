@@ -6,6 +6,13 @@ An Android app for recording rap and vocals over a beat. It does one thing that 
 Native Kotlin and Jetpack Compose, Android 10+ (targets Android 14). No account, no ads, no analytics, and
 **no network permission at all**. Your recordings stay on your phone until you export or share them.
 
+**Status (1.16).** Recording over a beat on the phone's loudspeaker or wired headphones, takes, loops, comping and
+exports are the settled part. **In testing:** recording to a beat played on a Bluetooth speaker or headphones (the
+app measures the delay through the take and places it for you), and **Mic + Phone** (recording what another app
+plays as its own track, with a click test for the output's delay). Both are checked against simulated links and on
+an Android 14 emulator, not yet across real phones, headsets and players. Yours may differ: please send a device
+report (see "Reporting your device").
+
 ## Features
 
 - **Record over a beat in the background.** A foreground service keeps playback and the microphone running with
@@ -19,6 +26,13 @@ Native Kotlin and Jetpack Compose, Android 10+ (targets Android 14). No account,
 - **Comp**: swipe across a take's lane to use that phrase from it, phrase by phrase, with crossfaded joins.
 - **Latency handling**: takes are placed using the audio hardware's own timestamps; there is also a 6-second
   automatic measurement and a manual offset, remembered per microphone and output pair.
+- **Bluetooth (in testing)**: with the beat on a Bluetooth speaker or headphones, each take is lined up by the beat
+  it heard, or by the delay the headphones report plus a short headphone click test. Every such take gets a small
+  `.bt.json` file next to it that says how it was placed.
+- **Mic + Phone (in testing)**: under **What do you record?** on the main screen, choose Voice, Voice + music or
+  Music. "Voice + music" records what the phone plays as its own track next to the microphone (Android's playback
+  capture, audio only). Some players do not allow capture; the app then shows a short hint.
+- **Practice diary**: each session (project name, length, passes, output) is noted on the phone, never audio.
 - **USB microphones** (class-compliant), with an input strip that shows the device Android actually picked.
 - **Exports** to a REAPER project, [DAWproject](https://github.com/bitwig/dawproject), stems, or a WAV/M4A mix.
 
@@ -35,6 +49,9 @@ export ANDROID_HOME=/path/to/android-sdk     # or put sdk.dir=... in local.prope
 ./gradlew testDebugUnitTest      # JVM tests: audio/edit/export core, plus the UI driven by touch (Robolectric)
 ./gradlew assembleRelease        # minified; see "Signing" below
 ```
+
+The Bluetooth time map (`audio/DelayMap.kt`) and the path search in `BleedAlign` also have Lean 4 proofs in
+`formal/`, with property tests that mirror them and a Kotlin-against-Lean cross-check; see `formal/README.md`.
 
 Install on a phone with USB debugging on:
 
@@ -115,8 +132,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same suite and builds the r
 request. It fails if the APK asks for network access, and it keeps the APK as a download.
 
 `tools/` has the end-to-end scripts used on an Android 14 emulator started with `QEMU_AUDIO_DRV=wav`:
-`e2e_background.sh` (record, switch apps, rotate, return), `e2e_loop.sh`, `e2e_takes.sh`, `e2e_passes.sh` and
-`e2e_comp.sh`. There are also helpers to make a test beat (`make_test_beat.py`), check that a captured take has
+`e2e_background.sh` (record, switch apps, rotate, return), `e2e_loop.sh`, `e2e_takes.sh`, `e2e_passes.sh`,
+`e2e_comp.sh` and `e2e_bluetooth.sh` (a simulated Bluetooth link with known delay jumps, fed in as the emulator's
+microphone; the fixture comes from `BtSimFixture` in the unit tests). There are also helpers to make a test beat (`make_test_beat.py`), check that a captured take has
 no gaps (`null_test.py`, `match_bursts.py`), and render a REAPER export to compare against the app's mix
 (`reaper_render.py`). Run them with `uv run python tools/<script>.py`. Source `tools/env.sh` first.
 
@@ -144,14 +162,19 @@ tools/      emulator end-to-end scripts and audio check helpers
 rec_booth does the part that has to happen on the phone: playing the beat, recording the take, putting it in the
 right place, and exporting a project. It does no AI processing and sends nothing anywhere. Cleaning up a phone
 vocal (beat bleed from a speaker, room echo, noise) needs far more compute than a phone has, so that runs on a
-computer, on the exported REAPER project. A companion desktop tool for that, vocal-prep, is being prepared for
-release.
+computer, on the exported REAPER project, with the companion tool
+[vocal-prep](https://github.com/Babinci/vocal-prep).
 
 ## Reporting your device
 
 Latency differs a lot between phones and between wired, Bluetooth and USB audio. If takes land early or late on
-your setup, please open a **Device / latency report** issue (the form asks for phone, output, measured offset and
-the offset that sounded right).
+your setup, please open an issue with your phone, the output (wired, Bluetooth, USB), the offset that sounded right,
+and for Bluetooth the `.bt.json` file written next to the take. No code needed.
+
+## Open source, contributions welcome
+
+Apache-2.0. The easiest way to help is a device report (above). Code is welcome too: the issues marked
+`good first issue` are a good start, and the unit tests run with `./gradlew testDebugUnitTest`.
 
 ## License
 

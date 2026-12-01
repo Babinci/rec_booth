@@ -153,7 +153,9 @@ fun StudioScreen(studio: Studio, project: Project, onClose: () -> Unit) {
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var pendingRecord by remember { mutableStateOf(false) }
     var pendingPasses by remember { mutableStateOf(false) }
+    var sessionWanted by remember { mutableStateOf(false) }
     fun startRecording(passes: Boolean = false) {
+        if (!passes && studio.sourcesState.value != app.booth.Sources.MIC) { sessionWanted = true; return }
         studio.record(passes)?.let { studio.alert.value = it }
     }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -209,10 +211,41 @@ fun StudioScreen(studio: Studio, project: Project, onClose: () -> Unit) {
         if (timeline.width > 0f && timeline.fittedFor != key) { timeline.fit(project.length); timeline.fittedFor = key }
     }
 
+    // ---- sources: microphone, what the phone plays, or both (1.13)
+    val sources by studio.sourcesState.collectAsState()
+    val phone by studio.phone.collectAsState()
+    val captureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode == android.app.Activity.RESULT_OK && data != null) studio.recordSession(r.resultCode, data)?.let { studio.alert.value = it }
+        else studio.say("Not recording: Android's dialog was cancelled")
+    }
+    fun startSession() {
+        studio.sessionProblem()?.let { studio.alert.value = it; return }
+        val mpm = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        // Android 14+: ask for the whole phone straight away, not for "one app" (which would capture nothing useful)
+        val intent = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+        else mpm.createScreenCaptureIntent()
+        runCatching { captureLauncher.launch(intent) }.onFailure { studio.alert.value = "Android's capture dialog could not be opened: ${it.message}" }
+    }
+    val playlistLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) studio.importPlaylist(uris)
+    }
+    val importPlaylist = { playlistLauncher.launch(arrayOf("audio/*", "application/ogg")) }
+
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) studio.importAudio(uri)
     }
     val import = { importLauncher.launch(arrayOf("audio/*", "application/ogg")) }
+    LaunchedEffect(sessionWanted) { if (sessionWanted) { sessionWanted = false; startSession() } }
+    var sourcesNote by remember { mutableStateOf(!studio.settings.sourcesSeen) }
+    var sourcesDialog by remember { mutableStateOf(false) }
+    val noteSeen = { studio.settings.sourcesSeen = true; sourcesNote = false }
+    val sourceStrip: @Composable (Modifier) -> Unit = { m ->
+        SourceStrip(sources, phone, isRec = transport == Transport.RECORDING, hasBeat = project.tracks.any { t -> t.kind == TrackKind.BEAT && t.name != app.booth.PHONE_TRACK && t.clips.isNotEmpty() },
+            showNote = sourcesNote, blocked = { studio.blockedText(it, short = false) }, onPick = { noteSeen(); studio.setSources(it) },
+            onAsk = { noteSeen(); sourcesDialog = true }, onNoteSeen = noteSeen, modifier = m)
+    }
+    if (sourcesDialog) SourcesDialog(sources, onPick = { studio.setSources(it); sourcesDialog = false }, onDismiss = { sourcesDialog = false })
 
     val onRecord: () -> Unit = {
         when {
@@ -224,6 +257,7 @@ fun StudioScreen(studio: Studio, project: Project, onClose: () -> Unit) {
     val onRecordPasses: () -> Unit = {
         when {
             transport == Transport.RECORDING -> {}
+            sources != app.booth.Sources.MIC -> studio.say("Record passes works with the voice alone: choose Voice under “What do you record?”")
             !studio.hasMicPermission() -> { pendingRecord = true; pendingPasses = true; micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
             else -> { askNotificationsOnce(); startRecording(passes = true) }
         }
@@ -294,7 +328,7 @@ fun StudioScreen(studio: Studio, project: Project, onClose: () -> Unit) {
                                     onArm = { studio.setArmed(if (project.armedTrackId == t.id) null else t.id) },
                                 )
                             }
-                            AddTrackRow(enabled = !isRec, onImport = import, onAddVocal = studio::addVocalTrack)
+                            AddTrackRow(enabled = !isRec, onImport = import, onAddVocal = studio::addVocalTrack, onPlaylist = importPlaylist)
                             Spacer(Modifier.height(72.dp)) // so the last track can scroll out from under the clip toolbar
                         }
                     }
@@ -330,6 +364,7 @@ fun StudioScreen(studio: Studio, project: Project, onClose: () -> Unit) {
                         Box(Modifier.weight(1f)) { topBar() }
                         inputStrip(Modifier.width(300.dp).padding(end = 8.dp))
                     }
+                    sourceStrip(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 4.dp))
                     HorizontalDivider(color = Ink.Line)
                     body(Modifier.weight(1f).fillMaxWidth())
                 }
@@ -340,6 +375,7 @@ fun StudioScreen(studio: Studio, project: Project, onClose: () -> Unit) {
             Column(Modifier.fillMaxSize()) {
                 topBar()
                 inputStrip(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
+                sourceStrip(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp))
                 HorizontalDivider(color = Ink.Line)
                 body(Modifier.weight(1f).fillMaxWidth())
                 HorizontalDivider(color = Ink.Line)
@@ -601,7 +637,7 @@ private fun Toggle(label: String, on: Boolean, color: Color, description: String
 }
 
 @Composable
-private fun AddTrackRow(enabled: Boolean, onImport: () -> Unit, onAddVocal: () -> Unit) {
+private fun AddTrackRow(enabled: Boolean, onImport: () -> Unit, onAddVocal: () -> Unit, onPlaylist: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().padding(8.dp)) {
         Row(
@@ -616,6 +652,137 @@ private fun AddTrackRow(enabled: Boolean, onImport: () -> Unit, onAddVocal: () -
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("New vocal track") }, leadingIcon = { Icon(Icons.Rounded.Mic, null) }, onClick = { menu = false; onAddVocal() })
             DropdownMenuItem(text = { Text("Import beat or audio…") }, leadingIcon = { Icon(Icons.Rounded.LibraryMusic, null) }, onClick = { menu = false; onImport() })
+            DropdownMenuItem(text = { Text("Playlist: several files in a row…") }, leadingIcon = { Icon(Icons.Rounded.LibraryMusic, null) }, onClick = { menu = false; onPlaylist() })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- what Record records
+
+/** The three choices in plain words: short for the row on the main screen, long for the chooser. */
+private class SourceWords(val source: app.booth.Sources, val short: String, val long: String, val what: String)
+private val SOURCE_WORDS = listOf(
+    SourceWords(app.booth.Sources.MIC, "Voice", "Voice only", "The microphone alone: over a beat you import into rec_booth, or over nothing."),
+    SourceWords(app.booth.Sources.BOTH, "Voice + music", "Voice + music from another app",
+        "Spotify or another player keeps playing (if that app allows recording). Its music records on one track, your voice on another, lined up."),
+    SourceWords(app.booth.Sources.PHONE, "Music", "Music from another app", "Only what the other app plays, as a track to record your voice over later."),
+)
+internal const val START_NOW_LINE = "When you tap Record, Android asks to “start recording or casting”: tap Start now. rec_booth takes the sound only, never the screen."
+private const val START_NOW_SHORT = "tap Record, then Start now when Android asks (sound only, never your screen)."
+internal const val BLOCKED_HINT = "That music app doesn't allow recording. For files, use +\u00A0Track\u00A0→\u00A0Playlist."
+
+/**
+ * Stopped: what Record records ("What do you record?"). Recording a session: whether the phone-audio track is really
+ * receiving sound.
+ */
+@Composable
+private fun SourceStrip(
+    sources: app.booth.Sources, phone: app.booth.PhoneStatus?, isRec: Boolean, hasBeat: Boolean, showNote: Boolean,
+    blocked: (app.booth.PhoneStatus) -> String, onPick: (app.booth.Sources) -> Unit, onAsk: () -> Unit, onNoteSeen: () -> Unit, modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        if (phone != null) {
+            val (label, color) = when (phone.state) {
+                app.booth.audio.CaptureWatch.State.RECEIVING -> "Phone audio: receiving" to Ink.Good
+                app.booth.audio.CaptureWatch.State.BLOCKED -> "Phone audio: SILENT" to Ink.Rec
+                app.booth.audio.CaptureWatch.State.REVOKED -> "Phone audio: Android ended the capture" to Ink.Rec
+                else -> "Phone audio: waiting for a player to play" to Ink.Dim
+            }
+            val db = if (phone.peak <= 1e-5f) -90f else 20f * log10(phone.peak)
+            val norm = ((db + 60f) / 60f).coerceIn(0f, 1f)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(color, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(label, style = MaterialTheme.typography.titleSmall, color = color)
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Ink.Raised)) {
+                    Box(Modifier.fillMaxWidth(norm).fillMaxHeight().background(if (phone.state == app.booth.audio.CaptureWatch.State.RECEIVING) Ink.Good else Ink.Faint))
+                }
+            }
+            if (phone.state == app.booth.audio.CaptureWatch.State.BLOCKED) {
+                Spacer(Modifier.height(4.dp))
+                Text(BLOCKED_HINT, style = MaterialTheme.typography.labelLarge, color = Ink.Warn)
+                Spacer(Modifier.height(2.dp))
+                Text(blocked(phone), style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+            }
+        } else {
+            if (showNote) {
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(10.dp)).border(1.dp, Ink.Accent, RoundedCornerShape(10.dp))
+                        .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
+                ) {
+                    Text("New: record the music another app plays (Spotify, a playlist…) on its own track, next to your voice. Pick below what to record.",
+                        style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Text("How it works", style = MaterialTheme.typography.labelLarge, color = Ink.Accent,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAsk() }.padding(horizontal = 10.dp, vertical = 8.dp))
+                        Text("Got it", style = MaterialTheme.typography.labelLarge, color = Ink.Accent,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onNoteSeen() }.padding(horizontal = 10.dp, vertical = 8.dp))
+                    }
+                }
+            }
+            Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = !isRec) { onAsk() }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("What do you record?", style = MaterialTheme.typography.labelLarge, color = Ink.Text)
+                Spacer(Modifier.width(6.dp))
+                Text("ⓘ", style = MaterialTheme.typography.labelLarge, color = Ink.Accent)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                for ((i, w) in SOURCE_WORDS.withIndex()) {
+                    val on = sources == w.source
+                    Box(
+                        Modifier.weight(if (w.source == app.booth.Sources.BOTH) 1.5f else 1f).padding(end = if (i < SOURCE_WORDS.size - 1) 6.dp else 0.dp)
+                            .clip(RoundedCornerShape(8.dp)).background(if (on) Ink.Accent else Ink.Raised)
+                            .semantics { contentDescription = w.long + if (on) ", chosen" else "" }
+                            .clickable(enabled = !isRec) { onPick(w.source) }.padding(horizontal = 6.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(w.short, style = MaterialTheme.typography.labelLarge, color = if (on) Ink.Bg else Ink.Text, maxLines = 1) }
+                }
+            }
+            if (sources != app.booth.Sources.MIC) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    (if (sources == app.booth.Sources.BOTH) "The other app's music gets its own track, next to your voice." else "The other app's music is recorded on its own track.") +
+                        " Start it playing there, " + START_NOW_SHORT + (if (hasBeat) " The tracks of this project stay silent meanwhile." else ""),
+                    style = MaterialTheme.typography.bodySmall, color = Ink.Dim,
+                )
+            }
+        }
+    }
+}
+
+/** "What do you record?": the three choices with what each does, and Android's question explained. */
+@Composable
+private fun SourcesDialog(sources: app.booth.Sources, onPick: (app.booth.Sources) -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.clip(RoundedCornerShape(18.dp)).background(Ink.Surface).border(1.dp, Ink.Line, RoundedCornerShape(18.dp))
+                .verticalScroll(rememberScrollState()).padding(16.dp),
+        ) {
+            Text("What do you record?", style = MaterialTheme.typography.titleMedium, color = Ink.Text)
+            Spacer(Modifier.height(10.dp))
+            for (w in SOURCE_WORDS) {
+                val on = sources == w.source
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(12.dp)).background(Ink.Raised)
+                        .border(1.5.dp, if (on) Ink.Accent else Color.Transparent, RoundedCornerShape(12.dp))
+                        .clickable { onPick(w.source) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(w.long, style = MaterialTheme.typography.titleSmall, color = if (on) Ink.Accent else Ink.Text)
+                    Spacer(Modifier.height(2.dp))
+                    Text(w.what, style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+                }
+            }
+            Text("With music from another app: " + START_NOW_LINE.replaceFirstChar { it.lowercase() } + " Android asks every time.",
+                style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+            Spacer(Modifier.height(6.dp))
+            Text("While it records, a line under the meter says whether the music is arriving: “receiving” or “SILENT”. Some players do not let other apps record them; " +
+                "for music you have as files, +\u00A0Track\u00A0→\u00A0Playlist plays them inside rec_booth instead. The tracks of the project stay silent while another app's music is recorded.",
+                style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text("Close", style = MaterialTheme.typography.labelLarge, color = Ink.Accent,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onDismiss() }.padding(horizontal = 12.dp, vertical = 10.dp))
+            }
         }
     }
 }
@@ -826,14 +993,20 @@ private fun TransportBar(
         Column(Modifier.weight(1f)) {
             TimeReadout(timeline, rec, large = true)
             // on a phone the loop switch lives under the clock, so the clock and Record keep their size
+            // narrower than a Pixel (360 dp phones): no room beside the loop switch, the status goes under it in one line
+            val narrow = LocalConfiguration.current.screenWidthDp < 380
             Row(verticalAlignment = Alignment.CenterVertically) {
                 LoopButton(loop.project, loop.onToggle, loop.onEdit)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    transportStatus(transport, loop, long = true),
-                    style = MaterialTheme.typography.labelSmall, color = if (rec) Ink.Rec else Ink.Dim, maxLines = 2,
-                )
+                if (!narrow) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        transportStatus(transport, loop, long = true),
+                        style = MaterialTheme.typography.labelSmall, color = if (rec) Ink.Rec else Ink.Dim, maxLines = 2,
+                    )
+                }
             }
+            if (narrow) Text(transportStatus(transport, loop, long = false), style = MaterialTheme.typography.labelSmall,
+                color = if (rec) Ink.Rec else Ink.Dim, maxLines = 1, softWrap = false, modifier = Modifier.padding(top = 2.dp))
         }
         RoundButton(Icons.Rounded.SkipPrevious, "Go to start", onClick = onStart)
         RoundButton(Icons.Rounded.Stop, "Stop", onClick = onStop)

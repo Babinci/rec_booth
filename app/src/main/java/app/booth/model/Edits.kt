@@ -282,7 +282,26 @@ object Edits {
         return best
     }
 
-    private fun uniqueName(p: Project, base: String): String {
+    /** One imported file of a playlist. */
+    class PlaylistItem(val file: String, val name: String, val frames: Long, val channels: Int)
+
+    /**
+     * A playlist as one new beat track: the files one after another, [gap] frames of silence between them, the first
+     * at timeline 0. Beat tracks stay above the vocal tracks.
+     */
+    fun addPlaylist(p: Project, items: List<PlaylistItem>, gap: Long): Project {
+        if (items.isEmpty()) return p
+        val (np, t) = addTrack(p, if (p.tracks.none { it.name == "Playlist" }) "Playlist" else uniqueName(p, "Playlist"), TrackKind.BEAT, arm = false)
+        var q = np.copy(tracks = np.tracks.filter { it.kind == TrackKind.BEAT } + np.tracks.filter { it.kind != TrackKind.BEAT })
+        var at = 0L
+        for (i in items) {
+            q = addClip(q, t.id, Clip(newId(), i.file, i.name, at, 0, i.frames, i.frames, i.channels))
+            at += i.frames + gap
+        }
+        return q
+    }
+
+    fun uniqueName(p: Project, base: String): String {
         val names = p.tracks.map { it.name }.toSet()
         var n = 2
         while ("$base $n" in names) n++

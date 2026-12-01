@@ -65,6 +65,12 @@ data class PendingTake(
     val approxStart: Long,
     /** Set when the take is a Record passes session: it is cut into one take per lap when it ends (or is recovered). */
     val passes: PassSession? = null,
+    /**
+     * A session (1.13): what the phone played is recorded next to the microphone, into this file for this track.
+     * Both start at [approxStart].
+     */
+    val playbackFile: String? = null,
+    val playbackTrackId: String? = null,
 )
 
 /** One Record passes session: a single recording over the loop [loopStart, loopEnd), cut into one take per lap. */
@@ -121,7 +127,7 @@ data class Project(
     fun isAudible(t: Track): Boolean = !t.muted && (!anySolo || t.solo)
 
     fun referencedFiles(): Set<String> =
-        tracks.flatMap { t -> t.clips.map { it.file } }.toSet() + listOfNotNull(pendingTake?.file)
+        tracks.flatMap { t -> t.clips.map { it.file } }.toSet() + listOfNotNull(pendingTake?.file, pendingTake?.playbackFile)
 }
 
 /** 10 ms, as in REAPER: long enough to blend two takes, short enough not to smear the first syllable. */

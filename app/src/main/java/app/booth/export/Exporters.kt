@@ -28,6 +28,15 @@ class ExportCancelled : RuntimeException("Export cancelled")
 /** Reports 0..1 and lets the caller cancel by returning false. */
 typealias Progress = (Float) -> Boolean
 
+/**
+ * Where a multi-file export goes: one new stream per relative path ("Media/beat.wav"), which the exporter closes
+ * before opening the next. Backed by a ZIP, a plain directory, or (on the phone) a folder the musician picked.
+ */
+fun interface FileSink { fun open(path: String): OutputStream }
+
+/** A [FileSink] writing into [dir] on the file system, creating subfolders as needed. */
+fun dirSink(dir: File) = FileSink { path -> File(dir, path).also { it.parentFile?.mkdirs() }.outputStream().buffered(1 shl 16) }
+
 fun safeName(name: String, fallback: String = "Untitled"): String {
     val s = name.map { if (it.code < 32 || it in "/\\:*?\"<>|") '_' else it }.joinToString("").trim().trim('.')
     return s.ifEmpty { fallback }.take(80)
@@ -308,6 +317,19 @@ object Exporters {
         putNextEntry(ZipEntry(name)); write(content.toByteArray(Charsets.UTF_8)); closeEntry()
     }
 
+    /** Each opened path is one entry; closing the stream closes the entry, not the ZIP. */
+    private fun ZipOutputStream.sink(prefix: String) = FileSink { path ->
+        putNextEntry(ZipEntry(prefix + path))
+        val z = this
+        object : OutputStream() {
+            override fun write(b: Int) = z.write(b)
+            override fun write(b: ByteArray, off: Int, len: Int) = z.write(b, off, len)
+            override fun close() = z.closeEntry()
+        }
+    }
+
+    private fun FileSink.text(path: String, content: String) = open(path).use { it.write(content.toByteArray(Charsets.UTF_8)) }
+
     /** A window [from, until) of [source]'s frames, exported as a file of its own. */
     data class Slice(val source: String, val from: Long, val until: Long)
 
@@ -337,7 +359,7 @@ object Exporters {
         return view to slices
     }
 
-    private fun copyFiles(p: Project, slices: Map<String, Slice>, sources: SourceCache, z: ZipOutputStream, prefix: String, progress: Progress) {
+    private fun copyFiles(p: Project, slices: Map<String, Slice>, sources: SourceCache, sink: FileSink, prefix: String, progress: Progress) {
         val files = p.tracks.flatMap { t -> t.clips.map { it.file } }.distinct()
         fun real(f: String) = slices[f]?.source ?: f
         // every take goes along, the ones not heard too, so a missing file is an error even if only a hidden take uses it
@@ -348,8 +370,7 @@ object Exporters {
         val total = files.sumOf { f -> slices[f]?.let { (it.until - it.from) * infos[it.source]!!.frameBytes } ?: sources.file(f).length() }.coerceAtLeast(1)
         var done = 0L
         val buf = ByteArray(1 shl 16)
-        for (f in files) {
-            z.putNextEntry(ZipEntry(prefix + f))
+        for (f in files) sink.open(prefix + f).use { z ->
             val sl = slices[f]
             if (sl == null) {
                 sources.file(f).inputStream().use { ins ->
@@ -378,19 +399,39 @@ object Exporters {
                     }
                 }
             }
-            z.closeEntry()
         }
     }
 
     /** ZIP with `<name>/<name>.rpp` and `<name>/audio/…`. Unzip anywhere and open the .rpp. */
-    fun reaperZip(project: Project, sources: SourceCache, out: File, progress: Progress) {
+    /** Timing evidence that travels with an export: README lines, and small files to put next to the audio. */
+    class Extra(val lines: List<String> = emptyList(), val files: Map<String, ByteArray> = emptyMap())
+
+    fun reaperZip(project: Project, sources: SourceCache, out: File, extra: Extra = Extra(), progress: Progress) {
         val (p, slices) = passFiles(project)
         val name = safeName(p.name)
         zip(out).use { z ->
             z.text("$name/$name.rpp", Rpp.build(p))
-            z.text("$name/README.txt", readme(p, "REAPER project"))
-            copyFiles(p, slices, sources, z, "$name/audio/", progress)
+            z.text("$name/README.txt", readme(p, "REAPER project", extra.lines))
+            for ((n, bytes) in extra.files) { z.putNextEntry(java.util.zip.ZipEntry("$name/audio/$n")); z.write(bytes); z.closeEntry() }
+            copyFiles(p, slices, sources, z.sink(""), "$name/audio/", progress)
         }
+    }
+
+    /** Audio subfolder of a folder export; REAPER's own default name for a project's media folder. */
+    const val MEDIA = "Media"
+
+    /**
+     * The REAPER project as plain files, written into the (already created, empty) project folder behind [sink]:
+     * `Media/…` first, then `README.txt`, then `<name>.rpp`, every item pointing at its file by a path relative to
+     * the .rpp. The .rpp comes last, so a folder holding one is complete.
+     */
+    fun reaperFolder(project: Project, sources: SourceCache, sink: FileSink, extra: Extra = Extra(), progress: Progress) {
+        val (p, slices) = passFiles(project)
+        val name = safeName(p.name)
+        copyFiles(p, slices, sources, sink, "$MEDIA/", progress)
+        for ((n, bytes) in extra.files) sink.open("$MEDIA/$n").use { it.write(bytes) }
+        sink.text("README.txt", readme(p, "REAPER project folder", extra.lines))
+        sink.text("$name.rpp", Rpp.build(p, MEDIA))
     }
 
     /** `.dawproject` container: project.xml + metadata.xml + audio/…  */
@@ -399,7 +440,7 @@ object Exporters {
         zip(out).use { z ->
             z.text("project.xml", DawProjectXml.project(p))
             z.text("metadata.xml", DawProjectXml.metadata(p))
-            copyFiles(p, slices, sources, z, "audio/", progress)
+            copyFiles(p, slices, sources, z.sink(""), "audio/", progress)
         }
     }
 
@@ -486,13 +527,18 @@ object Exporters {
         }
     }
 
-    fun readme(p: Project, kind: String): String = buildString {
+    fun readme(p: Project, kind: String, timing: List<String> = emptyList()): String = buildString {
         append("$kind exported from rec_booth (Android)\r\n")
         append("Project: ${p.name}\r\n")
         append("Sample rate: $SAMPLE_RATE Hz, tempo: ${num(p.bpm)} BPM (4/4)\r\n\r\n")
         if (kind.startsWith("REAPER")) {
-            append("Unzip the whole folder, then open the .rpp in REAPER. Audio is referenced by relative path\r\n")
-            append("(audio/...), so keep the audio folder next to the .rpp.\r\n\r\n")
+            if (kind.endsWith("folder")) {
+                append("Open the .rpp in REAPER. Audio is referenced by relative path ($MEDIA/...), so when you copy\r\n")
+                append("or move it, take the whole folder, keeping the $MEDIA folder next to the .rpp.\r\n\r\n")
+            } else {
+                append("Unzip the whole folder, then open the .rpp in REAPER. Audio is referenced by relative path\r\n")
+                append("(audio/...), so keep the audio folder next to the .rpp.\r\n\r\n")
+            }
             append("Transferred: track names and order, clip positions, trims and splits, clip edge fades,\r\n")
             append("track volume, mute and solo, tempo.\r\n")
             append("Takes: where takes overlap, the one you chose on the phone plays; the others are the item's\r\n")
@@ -506,6 +552,10 @@ object Exporters {
         }
         append("\r\nTracks:\r\n")
         for (t in p.tracks) append("  - ${t.name}: ${t.clips.size} clip(s), volume ${"%.1f".format(Locale.US, t.gainDb)} dB${if (t.muted) ", muted" else ""}\r\n")
+        if (timing.isNotEmpty()) {
+            append("\r\nTiming (how each recording was placed; the .bt.json files next to the audio hold the detail):\r\n")
+            for (l in timing) append("  - $l\r\n")
+        }
     }
 
     /** Stream helper for saving an exported file to a user-picked destination. */

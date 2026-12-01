@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.swipe
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import app.booth.audio.CaptureWatch
 import app.booth.audio.Transport
 import app.booth.audio.WavWriter
 import app.booth.data.ProjectStore
@@ -626,4 +627,68 @@ class UiTest {
         }
     }
 
+    // ---- 1.16: "What do you record?" (the Mic + Phone choice was hard to find)
+
+    private fun whatDoYouRecord(tag: String) {
+        val p0 = oldStyleProject()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            studio.refreshProjects()
+            rule.waitUntil(10_000) { studio.projects.value.isNotEmpty() }
+            rule.onNodeWithText("Demo session").performClick()
+            rule.waitUntil(10_000) { studio.project.value?.id == p0.id }
+            rule.waitForIdle()
+            // first time: a note points at the choice; the choice itself is on the main screen in plain words
+            assertTrue(!studio.settings.sourcesSeen)
+            rule.onNodeWithText("New: record the music another app plays", substring = true).assertExists()
+            rule.onNodeWithText("What do you record?").assertExists()
+            for (w in listOf("Voice", "Voice + music", "Music")) rule.onNodeWithText(w).assertExists()
+            shot("s$tag-01-first-time")
+
+            // the chooser: three choices with what each does, and Android's question explained
+            rule.onNodeWithText("What do you record?").performClick()
+            rule.waitForIdle()
+            for (w in listOf("Voice only", "Voice + music from another app", "Music from another app")) rule.onNode(hasText(w) and hasAnyAncestor(isDialog())).assertExists()
+            rule.onNode(hasText("tap Start now", substring = true) and hasAnyAncestor(isDialog())).assertExists()
+            shot("s$tag-02-chooser")
+            rule.onNode(hasText("Voice + music from another app") and hasAnyAncestor(isDialog())).performClick()
+            rule.waitForIdle()
+            assertEquals(Sources.BOTH, studio.sourcesState.value)
+            assertTrue("the note does not come back", studio.settings.sourcesSeen)
+            assertEquals(0, rule.onAllNodesWithText("New: record the music another app plays", substring = true).fetchSemanticsNodes().size)
+            rule.onNodeWithText("then Start now when Android asks", substring = true).assertExists()
+            shot("s$tag-03-voice-and-music")
+
+            // the control on the main screen works on its own, as the old one did
+            rule.onNodeWithText("Music").performClick(); rule.waitForIdle()
+            assertEquals(Sources.PHONE, studio.sourcesState.value)
+            rule.onNodeWithText("Voice").performClick(); rule.waitForIdle()
+            assertEquals(Sources.MIC, studio.sourcesState.value)
+            assertEquals("MIC", studio.settings.sources)
+            assertEquals(0, rule.onAllNodesWithText("then Start now when Android asks", substring = true).fetchSemanticsNodes().size)
+            shot("s$tag-04-voice-only")
+            rule.onNodeWithText("Voice + music").performClick(); rule.waitForIdle()
+            assertEquals(Sources.BOTH, studio.sourcesState.value)
+
+            // while a session records: the line says what the phone track is getting
+            studio.phone.value = PhoneStatus(CaptureWatch.State.RECEIVING, 0.3f, headphones = true, bluetooth = false, mic = true)
+            rule.waitForIdle()
+            rule.onNodeWithText("Phone audio: receiving").assertExists()
+            shot("s$tag-05-receiving")
+            // a player that blocks capture: said in one short line, with the way that works for files
+            studio.phone.value = PhoneStatus(CaptureWatch.State.BLOCKED, 0f, headphones = true, bluetooth = false, mic = true)
+            rule.waitForIdle()
+            rule.onNodeWithText("Phone audio: SILENT").assertExists()
+            rule.onNodeWithText("That music app doesn't allow recording. For files, use +\u00A0Track\u00A0→\u00A0Playlist.").assertExists()
+            rule.onNodeWithText("The beat is NOT being recorded", substring = true).assertExists()
+            shot("s$tag-06-silent")
+            studio.phone.value = null
+        }
+    }
+
+    @Test
+    fun whatDoYouRecordIsOnTheMainScreen() = whatDoYouRecord("412")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h740dp-port-xxhdpi")
+    fun whatDoYouRecordFitsANarrowPhone() = whatDoYouRecord("360")
 }

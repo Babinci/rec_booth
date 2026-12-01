@@ -62,6 +62,33 @@ object LoopPasses {
         return clips
     }
 
+    /**
+     * [split] for a session whose timing changed on the way (Bluetooth, 1.8): [map] lists, in file order, from which
+     * file frame which [u] holds (see [split]). Every lap is cut and placed as the stretch that holds most of it says,
+     * so a lap stays one take; where the timing changed between two laps, their windows overlap or leave out the few
+     * frames of the change. With one stretch this is exactly [split].
+     */
+    fun splitMapped(s: PassSession, file: String, takeName: String, n: Long, map: List<Pair<Long, Long>>, channels: Int = 1): List<Clip> {
+        if (map.isEmpty()) return emptyList()
+        if (map.size == 1) return split(s, file, takeName, map[0].second, n, channels)
+        val l = s.loopEnd - s.loopStart
+        val best = java.util.TreeMap<Int, Pair<Clip, Long>>()
+        for ((i, m) in map.withIndex()) {
+            val from = m.first
+            val until = if (i + 1 < map.size) map[i + 1].first else n
+            for (c in split(s, file, takeName, m.second, n, channels)) {
+                val idx = c.passIndex ?: continue
+                val share = minOf(c.offset + c.length, until) - maxOf(c.offset, from)
+                if (share > 0 && share > (best[idx]?.second ?: 0L)) best[idx] = c to share
+            }
+        }
+        if (best.isEmpty()) return split(s, file, takeName, map[0].second, n, channels)
+        val clips = ArrayList(best.values.map { it.first })
+        val full = clips.indexOfLast { it.length == l }
+        if (full >= 0 && full != clips.size - 1) clips.add(clips.removeAt(full))
+        return clips
+    }
+
     /** Laps of a split, for the message after Stop: complete ones and partial ones. */
     fun counts(clips: List<Clip>, s: PassSession): Pair<Int, Int> {
         val l = s.loopEnd - s.loopStart

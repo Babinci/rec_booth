@@ -14,8 +14,8 @@ android {
         minSdk = 29
         targetSdk = 34
         // -Pbooth.versionCode / -Pbooth.versionName build a test fixture (e.g. a next-code APK for an upgrade test)
-        versionCode = (project.findProperty("booth.versionCode") as String?)?.toInt() ?: 7
-        versionName = (project.findProperty("booth.versionName") as String?) ?: "1.6"
+        versionCode = (project.findProperty("booth.versionCode") as String?)?.toInt() ?: 17
+        versionName = (project.findProperty("booth.versionName") as String?) ?: "1.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -40,6 +40,8 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true // Robolectric UI tests
+        // Robolectric opens ParcelFileDescriptors (the folder export test writes through a documents provider)
+        unitTests.all { it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED"); it.maxHeapSize = "3g" }
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
@@ -73,5 +75,5 @@ dependencies {
 
 // -Dbooth.keep=DIR keeps sample exports from the unit tests (for checks with xmllint / REAPER)
 tasks.withType<Test>().configureEach {
-    for (k in listOf("booth.keep", "booth.shots")) System.getProperty(k)?.let { systemProperty(k, it) }
+    for (k in listOf("booth.keep", "booth.shots", "booth.btsim", "booth.btsim.figure", "booth.capcal", "booth.btmeasure", "booth.btmeasure.take", "booth.btfix", "booth.btfix.out", "booth.btfix.demo")) System.getProperty(k)?.let { systemProperty(k, it) }
 }

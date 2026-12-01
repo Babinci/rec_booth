@@ -40,6 +40,31 @@ class LoopPassesTest {
     private fun byIndex(c: List<Clip>) = c.sortedBy { it.passIndex }
 
     @Test
+    fun aSessionWhoseTimingChangedIsCutPerStretch() {
+        // one stretch: exactly the plain split
+        assertEquals(split(95_880, 108_120), LoopPasses.splitMapped(s, "rec.wav", "Take 5", 108_120, listOf(0L to 95_880L)))
+        // the delay grew by 2,400 frames (50 ms) at file frame 60,000, during lap 2: u drops from 86,400 to 84,000
+        val n = 160_000L
+        val clips = LoopPasses.splitMapped(s, "rec.wav", "Take 5", n, listOf(0L to 86_400L, 60_000L to 84_000L))
+        val laps = byIndex(clips)
+        assertEquals(listOf(1, 2, 3, 4), laps.map { it.passIndex })
+        // lap 1 lies wholly in the first stretch: it starts at file frame A − u1 = 9,600
+        assertEquals(9_600L, laps[0].offset); assertEquals(l, laps[0].length); assertEquals(a, laps[0].start)
+        // lap 2: 2,400 frames of it are before the change, 45,600 after: it is cut by the second stretch (A + L − u2)
+        assertEquals(60_000L, laps[1].offset); assertEquals(l, laps[1].length); assertEquals(a, laps[1].start)
+        // laps 3 and 4 follow on in the second stretch; the last, partial one runs to the end of the file
+        assertEquals(108_000L, laps[2].offset); assertEquals(l, laps[2].length); assertEquals(a, laps[2].start)
+        assertEquals(156_000L, laps[3].offset); assertEquals(4_000L, laps[3].length); assertEquals(n, laps[3].windowUntil)
+        // the 2,400 frames at the change (57,600–60,000) belong to no lap; the windows stay in order
+        assertEquals(57_600L, laps[0].windowUntil); assertEquals(60_000L, laps[1].windowFrom)
+        assertEquals(laps[1].windowUntil, laps[2].windowFrom)
+        // stacking as ever: newest complete lap on top, the partial just below
+        assertEquals(listOf("Take 5.1", "Take 5.2", "Take 5.4 partial", "Take 5.3"), clips.map { it.name })
+        assertEquals(setOf("sess-p1", "sess-p2", "sess-p3", "sess-p4"), clips.map { it.id }.toSet())
+        assertEquals(3 to 1, LoopPasses.counts(clips, s))
+    }
+
+    @Test
     fun thePlanExample() {
         // U = 95,880 (120 frames before A), N = 108,120: two complete laps and a quarter
         val clips = split(95_880, 108_120)

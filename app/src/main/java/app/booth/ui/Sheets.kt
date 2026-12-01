@@ -38,7 +38,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Folder
+import app.booth.FolderExport
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
@@ -106,6 +107,8 @@ import app.booth.model.Layers
 import app.booth.model.Project
 import app.booth.model.Track
 import app.booth.model.TrackKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -357,14 +360,66 @@ fun ExportSheet(studio: Studio, project: Project, onDismiss: () -> Unit) {
         }
     }
 
+    // REAPER project: a plain folder (.rpp + Media/) written into a folder picked once and offered again after
+    var reaper by remember { mutableStateOf(false) }
+    var folderDone by remember { mutableStateOf<FolderExport?>(null) }
+    var tree by remember { mutableStateOf(studio.exportTree()) }
+    val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            if (studio.rememberExportTree(uri)) tree = uri
+            else studio.say("Android would not let rec_booth keep this folder, so it will ask again next time")
+            scope.launch { folderDone = studio.exportReaperFolder(uri) }
+        }
+    }
+    fun pickFolder() {
+        runCatching { treeLauncher.launch(tree?.let { app.booth.data.ExportFolders.root(it) }) }
+            .onFailure { studio.alert.value = "No folder picker is available on this device. Use “ZIP file instead”." }
+    }
+
     BoothSheet("Export", onDismiss) {
         val res = result
-        if (res == null) {
+        val done = folderDone
+        if (done != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).background(Ink.Good.copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Check, null, tint = Ink.Good) }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text("Saved folder “${done.name}”", style = MaterialTheme.typography.titleMedium)
+                    Text("in ${done.where} · ${done.files} files · ${sizeText(done.bytes)}", style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Note("Inside: ${done.rpp} and a Media folder with every take. Copy or sync the whole “${done.name}” folder to the computer and open ${done.rpp} in REAPER. You can see it in the Files app.")
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
+            TextButton(onClick = { folderDone = null; reaper = false }) { Text("Export something else") }
+        } else if (res == null && reaper) {
+            Text("REAPER project", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Note("A folder with the .rpp and a Media folder holding every take, no ZIP. Keeps tracks, names, clip positions and edits, takes and comps, volume, mute/solo, tempo.")
+            Spacer(Modifier.height(14.dp))
+            val t = tree
+            if (t != null) {
+                Button(onClick = { scope.launch { folderDone = studio.exportReaperFolder(t) } }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Icon(Icons.Rounded.SaveAlt, null); Spacer(Modifier.width(10.dp)); Text("Save into ${studio.exportTreeLabel(t)}")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { pickFolder() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Pick another folder…") }
+            } else {
+                Button(onClick = { pickFolder() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Icon(Icons.Rounded.SaveAlt, null); Spacer(Modifier.width(10.dp)); Text("Pick a folder…")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Note("Pick a folder such as Music or Documents, or a folder your sync app watches. rec_booth makes a new project folder in it each time and never overwrites one. The folder is remembered for next time.")
+            TextButton(onClick = { reaper = false; scope.launch { result = studio.export(ExportKind.REAPER) } }) { Text("ZIP file instead (to send or upload to Drive)") }
+            TextButton(onClick = { reaper = false }) { Text("Back") }
+        } else if (res == null) {
             Text("${project.tracks.size} track${if (project.tracks.size == 1) "" else "s"} · ${app.booth.model.formatTime(project.length, tenths = false)}", style = MaterialTheme.typography.bodyMedium, color = Ink.Dim)
             Spacer(Modifier.height(10.dp))
             SectionLabel("Keep working on it — multitrack")
-            ExportOption(Icons.Rounded.FolderZip, "REAPER project", "ZIP with a .rpp and every audio file. Unzip, open, carry on. Keeps tracks, names, clip positions and edits, volume, mute/solo, tempo.") {
-                scope.launch { result = studio.export(ExportKind.REAPER) }
+            ExportOption(Icons.Rounded.Folder, "REAPER project", "A folder with the .rpp and every audio file, saved where you pick. Open the .rpp and carry on. Keeps tracks, names, clip positions and edits, takes, volume, mute/solo, tempo.") {
+                reaper = true
             }
             ExportOption(Icons.Rounded.GraphicEq, "DAWproject", "Open interchange format for Bitwig, Studio One, Cubase 14… Same content as the REAPER export.") {
                 scope.launch { result = studio.export(ExportKind.DAWPROJECT) }
@@ -452,7 +507,19 @@ fun SettingsSheet(studio: Studio, input: InputStatus, output: OutputStatus, onDi
     var keepOn by remember { mutableStateOf(studio.settings.keepScreenOn) }
     var unused by remember { mutableLongStateOf(-1L) }
     LaunchedEffect(Unit) { unused = studio.unusedAudioBytes() }
+    var alignMode by remember { mutableStateOf(studio.settings.alignMode) }
+    val lastBt by studio.lastBluetooth.collectAsState()
+    var etudeLine by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        etudeLine = withContext(Dispatchers.IO) {
+            val (n, ms) = studio.etudes.day(java.time.LocalDate.now())
+            "Today: $n ${if (n == 1) "etude" else "etudes"}, ${ms / 60000} min"
+        }
+    }
 
+    // Bluetooth can leave several hundred ms unreported; everything else stays within the old ±300 ms
+    val limit = if (output.isBluetooth) 900f else 300f
+    var measuredAt by remember(route) { mutableLongStateOf(studio.settings.calibratedAt(route)) }
     BoothSheet("Timing & settings", onDismiss) {
         SectionLabel("Vocal timing")
         Text("${input.device?.name ?: "Microphone"}  →  ${output.name.ifEmpty { "Phone speaker" }}", style = MaterialTheme.typography.bodyLarge)
@@ -460,14 +527,18 @@ fun SettingsSheet(studio: Studio, input: InputStatus, output: OutputStatus, onDi
         Note("rec_booth lines each take up with the beat using the timing the audio hardware reports, so buffer delays are already cancelled. Hardware does not always report everything; this offset corrects what is left. It is remembered for this microphone + output pair and applies to new takes.")
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { offset = (offset - 1f).coerceAtLeast(-300f); studio.settings.setOffsetMs(route, offset) }) { Icon(Icons.Rounded.Remove, "1 ms earlier") }
+            IconButton(onClick = { offset = (offset - 1f).coerceAtLeast(-limit); studio.settings.setOffsetMs(route, offset) }) { Icon(Icons.Rounded.Remove, "1 ms earlier") }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("%+.0f ms".format(offset), style = TimeStyle.copy(fontSize = 26.sp))
                 Text(if (offset < 0) "takes are placed earlier" else if (offset > 0) "takes are placed later" else "no extra shift", style = MaterialTheme.typography.labelSmall, color = Ink.Dim)
             }
-            IconButton(onClick = { offset = (offset + 1f).coerceAtMost(300f); studio.settings.setOffsetMs(route, offset) }) { Icon(Icons.Rounded.Add, "1 ms later") }
+            IconButton(onClick = { offset = (offset + 1f).coerceAtMost(limit); studio.settings.setOffsetMs(route, offset) }) { Icon(Icons.Rounded.Add, "1 ms later") }
         }
-        Slider(value = offset, onValueChange = { offset = it.roundToInt().toFloat() }, onValueChangeFinished = { studio.settings.setOffsetMs(route, offset) }, valueRange = -150f..150f)
+        Slider(value = offset, onValueChange = { offset = it.roundToInt().toFloat() }, onValueChangeFinished = { studio.settings.setOffsetMs(route, offset) }, valueRange = if (output.isBluetooth) -limit..limit else -150f..150f)
+        if (measuredAt > 0) {
+            val days = ((System.currentTimeMillis() - measuredAt) / 86_400_000L).coerceAtLeast(0)
+            Text("Measured for this output " + (if (days == 0L) "today" else if (days == 1L) "1 day ago" else "$days days ago") + (if (output.isBluetooth && days > 7) " · worth repeating" else ""), style = MaterialTheme.typography.labelSmall, color = Ink.Dim)
+        } else if (output.isBluetooth) Text("Not measured yet for ${output.name}", style = MaterialTheme.typography.labelSmall, color = Ink.Dim)
         Spacer(Modifier.height(6.dp))
         if (running) {
             Text("Playing test clicks and listening…", style = MaterialTheme.typography.bodyMedium)
@@ -479,7 +550,7 @@ fun SettingsSheet(studio: Studio, input: InputStatus, output: OutputStatus, onDi
                 scope.launch { result = studio.calibrate(); running = false }
             }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Measure automatically") }
             Spacer(Modifier.height(8.dp))
-            Text("Hold one headphone cup against the microphone (or use the speaker), stay quiet, and tap. rec_booth plays 12 clicks for about 6 seconds and measures where they land.", style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+            Text("Hold one headphone cup against the microphone (or use the speaker), stay quiet, and tap. Bluetooth earbuds or AirPods: hold one earbud right against the microphone at the bottom of the phone, volume up; do this once for each pair. rec_booth plays 12 clicks for about 6 seconds and measures where they land.", style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
         }
         result?.let { r ->
             Spacer(Modifier.height(10.dp))
@@ -487,7 +558,7 @@ fun SettingsSheet(studio: Studio, input: InputStatus, output: OutputStatus, onDi
                 val suggested = -r.residualMs.toFloat()
                 Note("Measured: clicks landed %+.1f ms from where they should be (%d clicks, agreeing within %.1f ms). Suggested offset: %+.0f ms.".format(r.residualMs, r.detected, r.spreadMs, suggested))
                 Spacer(Modifier.height(8.dp))
-                Button(onClick = { offset = suggested.roundToInt().toFloat().coerceIn(-300f, 300f); studio.settings.setOffsetMs(route, offset); result = null; studio.say("Offset set to %+.0f ms".format(offset)) }) { Text("Use %+.0f ms".format(suggested)) }
+                Button(onClick = { offset = suggested.roundToInt().toFloat().coerceIn(-limit, limit); studio.settings.setOffsetMs(route, offset); measuredAt = System.currentTimeMillis(); studio.settings.setCalibratedAt(route, measuredAt); result = null; studio.say("Offset set to %+.0f ms".format(offset)) }) { Text("Use %+.0f ms".format(suggested)) }
             } else Note(r.message, warn = true)
         }
         Spacer(Modifier.height(6.dp))
@@ -507,6 +578,25 @@ fun SettingsSheet(studio: Studio, input: InputStatus, output: OutputStatus, onDi
                 }
             }
         }
+
+        SectionLabel("Voice + music from another app, with headphones")
+        PhoneAudioDelay(studio, route, output)
+
+        SectionLabel("Loudspeakers and Bluetooth")
+        Note("When the beat plays from a Bluetooth speaker, the microphone hears it too. rec_booth finds the beat in each take and lines the take up with it, also when the Bluetooth delay jumps or drifts during the take. The recording itself is never changed.")
+        Spacer(Modifier.height(6.dp))
+        Note("Bluetooth headphones or AirPods: the microphone cannot hear the beat, so the take is placed by the delay the phone reports through the take, plus the test above measured once for that pair.")
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            for ((key, label) in listOf("bt" to "Bluetooth", "always" to "Any loudspeaker", "off" to "Off")) {
+                FilterChip(selected = alignMode == key, onClick = { alignMode = key; studio.settings.alignMode = key }, label = { Text(label) })
+            }
+        }
+        lastBt?.let { Spacer(Modifier.height(8.dp)); Text("Last take: $it", style = MaterialTheme.typography.bodySmall, color = Ink.Dim) }
+
+        SectionLabel("Etudes")
+        etudeLine?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        Note("Every recording session is noted on this phone only: the project name, when, how long, how many passes, and whether it was over Bluetooth. Never audio.")
 
         SectionLabel("Recording")
         SwitchRow("Keep screen on in the studio", null, keepOn) { keepOn = it; studio.settings.keepScreenOn = it }
@@ -597,4 +687,51 @@ fun TempoDialog(bpm: Double, onDismiss: () -> Unit, onConfirm: (Double) -> Unit)
         confirmButton = { TextButton(onClick = { parsed?.let(onConfirm) }, enabled = parsed != null) { Text("Set") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+
+/**
+ * The delay of the current output for Mic + Phone sessions where the microphone cannot hear the music: what is in
+ * use (measured or assumed) and the click test that measures it (1.14).
+ */
+@Composable
+private fun PhoneAudioDelay(studio: Studio, route: String, output: OutputStatus) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val cal by studio.capCal.collectAsState()
+    var line by remember(route, cal) { mutableStateOf(studio.captureLagLine(route)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode == Activity.RESULT_OK && data != null) studio.calibrateCapture(r.resultCode, data)?.let { studio.alert.value = it }
+        else studio.say("Not measured: Android's dialog was cancelled")
+    }
+    Note("With headphones the microphone cannot hear the music, so the voice is placed by the delay of the output: how long after the phone-audio track holds a sound you hear it. With a loudspeaker this is measured from the music in every session and nothing needs doing.")
+    Spacer(Modifier.height(6.dp))
+    Text(output.name.ifEmpty { "Phone speaker" } + ": " + line, style = MaterialTheme.typography.bodyMedium)
+    Spacer(Modifier.height(8.dp))
+    if (cal?.running == true) {
+        Text("Playing test clicks and listening…", style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    } else {
+        FilledTonalButton(onClick = {
+            val problem = studio.capCalProblem()
+            if (problem != null) studio.alert.value = problem
+            else {
+                val mpm = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                val intent = if (android.os.Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                else mpm.createScreenCaptureIntent()
+                runCatching { launcher.launch(intent) }.onFailure { studio.alert.value = "Android's capture dialog could not be opened: ${it.message}" }
+            }
+        }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Measure phone-audio delay") }
+        Spacer(Modifier.height(8.dp))
+        Text("Plug in or connect the headphones, volume up, hold one cup or earbud right against the microphone, stay quiet, and tap. Android asks to \"start recording or casting\": tap Start now; rec_booth records its own twelve clicks only. Once for each pair of headphones.", style = MaterialTheme.typography.bodySmall, color = Ink.Dim)
+    }
+    cal?.takeIf { !it.running }?.let { r ->
+        Spacer(Modifier.height(10.dp))
+        if (r.ok) Note("Measured: the microphone heard the clicks %.0f ms after the phone-audio track held them (%d clicks, agreeing within %.1f ms). Sessions on this output now use it.".format(r.lagMs, r.detected, r.spreadMs))
+        else Note(r.message, warn = true)
+    }
+    if (studio.settings.captureLag(route).measured) {
+        TextButton(onClick = { studio.settings.clearCaptureLag(route); studio.capCal.value = null; line = studio.captureLagLine(route) }) { Text("Forget the measured delay") }
+    }
 }

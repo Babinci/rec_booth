@@ -14,3 +14,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "rec_booth"
 include(":app")
+// Emulator-test helper only: a tiny music player in two variants (allows playback capture / opts out). Never shipped.
+include(":testplayer")
+project(":testplayer").projectDir = file("tools/testplayer")

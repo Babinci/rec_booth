@@ -47,8 +47,32 @@ class TransportService : Service() {
         private const val NOTIF_ID = 1
         private const val ALERT_ID = 2
         private const val ACTION_STOP = "app.booth.STOP"
+        private const val ACTION_REFRESH = "app.booth.REFRESH"
 
         @Volatile var lastStartError: String? = null
+
+        /** The user's consent to capture phone audio, waiting for the service to be in the foreground. */
+        @Volatile private var captureConsent: Pair<Int, Intent>? = null
+
+        /** Start (or re-type) the service for a session; it calls [Studio.beginSession] once the capture may start. */
+        fun startCapture(context: Context, resultCode: Int, data: Intent): Boolean {
+            captureConsent = resultCode to data
+            lastStartError = null
+            return try {
+                ContextCompat.startForegroundService(context, Intent(context, TransportService::class.java))
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "could not start foreground service for capture", e)
+                captureConsent = null
+                lastStartError = e.message
+                false
+            }
+        }
+
+        /** Redraw the ongoing notification (the phone-audio state changed). */
+        fun refresh(context: Context) {
+            runCatching { context.startService(Intent(context, TransportService::class.java).setAction(ACTION_REFRESH)) }
+        }
 
         fun start(context: Context) {
             try {
@@ -115,6 +139,7 @@ class TransportService : Service() {
         studio = (application as BoothApp).studio
         channels(this)
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        scope.launch { studio.phone.map { it?.state }.distinctUntilChanged().collect { if (foreground) updateNotification() } }
         scope.launch {
             combine(studio.transport, studio.recording, studio.project.map { it?.activeLoop != null }.distinctUntilChanged()) { t, r, _ -> t to r }.collect { (t, _) ->
                 if (!foreground) return@collect
@@ -129,16 +154,28 @@ class TransportService : Service() {
             if (!foreground) stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_REFRESH) {
+            if (foreground) updateNotification() else stopSelf()
+            return START_NOT_STICKY
+        }
         // Must be called promptly after startForegroundService(), whatever the transport is doing by now.
-        goForeground()
+        val consent = captureConsent
+        captureConsent = null
+        goForeground(capture = consent != null || studio.capturing)
+        // Android 14: the capture may only be taken over once this service runs with the capture type
+        if (consent != null) {
+            if (foreground) studio.beginSession(consent.first, consent.second) else studio.beginSession(0, Intent())
+            updateNotification()
+        }
         if (studio.transport.value == Transport.STOPPED) shutdown()
         return START_NOT_STICKY
     }
 
-    private fun goForeground() {
+    private fun goForeground(capture: Boolean = false) {
         val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         if (micGranted) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (capture) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         try {
             ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(), type)
             foreground = true
@@ -169,15 +206,23 @@ class TransportService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val trackName = p?.track(rec?.trackId)?.name
+        val phone = studio.phone.value
         val b = NotificationCompat.Builder(this, CH_TRANSPORT)
             .setSmallIcon(if (recording) R.drawable.ic_stat_mic else R.drawable.ic_stat_play)
             .setContentTitle(
-                if (recording && rec?.passes != null) "Recording passes${trackName?.let { " · $it" } ?: ""}"
+                if (recording && phone != null) (if (phone.mic) "Recording microphone + phone audio" else "Recording phone audio")
+                else if (recording && rec?.passes != null) "Recording passes${trackName?.let { " · $it" } ?: ""}"
                 else if (recording) "Recording${trackName?.let { " · $it" } ?: ""}${if (p?.activeLoop != null) " · loop paused" else ""}"
                 else if (p?.activeLoop != null) "Playing · loop" else "Playing",
             )
             .setContentText(
-                if (recording && rec?.passes != null) "Every lap of the loop is kept as a take. ${p?.name ?: ""}"
+                if (recording && phone != null) when (phone.state) {
+                    app.booth.audio.CaptureWatch.State.RECEIVING -> "Phone audio: receiving"
+                    app.booth.audio.CaptureWatch.State.BLOCKED -> "⚠ Phone audio: SILENT — the player does not allow recording"
+                    app.booth.audio.CaptureWatch.State.REVOKED -> "Phone audio: Android ended the capture"
+                    else -> "Phone audio: waiting for a player to play"
+                }
+                else if (recording && rec?.passes != null) "Every lap of the loop is kept as a take. ${p?.name ?: ""}"
                 else if (recording) "${p?.name ?: ""} — still recording while you use other apps" else p?.name ?: "",
             )
             .setContentIntent(openApp(this))

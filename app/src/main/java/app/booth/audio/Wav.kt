@@ -167,6 +167,13 @@ class WavWriter(val file: File, val sampleRate: Int, val channels: Int, val bits
         }
     }
 
+    /** Write [count] bytes that are already little-endian PCM in this file's format (whole frames). */
+    fun writeRaw(src: ByteArray, count: Int) {
+        flushBuffer()
+        raf.write(src, 0, count)
+        dataBytes += count
+    }
+
     private fun flushBuffer() {
         if (bufLen > 0) {
             raf.write(buf, 0, bufLen)

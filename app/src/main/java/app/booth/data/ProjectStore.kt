@@ -178,12 +178,24 @@ class ProjectStore(private val root: File) {
             } else if (frames > SAMPLE_RATE / 10) {
                 val trackId = np.track(pt.trackId)?.id ?: np.tracks.lastOrNull()?.id
                 if (trackId != null) {
-                    val clip = Clip(newId(), pt.file, pt.name, pt.approxStart.coerceAtLeast(0), 0, frames, frames, 1)
+                    val clip = Clip(newId(), pt.file, pt.name, pt.approxStart.coerceAtLeast(0), 0, frames, frames, runCatching { Wav.readInfo(f).channels }.getOrDefault(1))
                     np = Edits.addClip(np, trackId, clip)
                     msg = "Recovered an interrupted recording (${app.booth.model.formatTime(frames)}). " +
                         "Its position is approximate — check the timing against the beat."
                 }
             } else f.delete()
+        }
+        // a session: what the phone played was being recorded beside the microphone
+        val pf = pt.playbackFile?.let { File(audioDir(p.id), it) }
+        if (pf != null && pf.exists() && pf.length() > Wav.HEADER_BYTES) {
+            val frames = runCatching { Wav.repairHeader(pf) }.getOrDefault(0L)
+            val trackId = np.track(pt.playbackTrackId)?.id
+            if (frames > SAMPLE_RATE / 10 && trackId != null) {
+                val channels = runCatching { Wav.readInfo(pf).channels }.getOrDefault(2)
+                np = Edits.addClip(np, trackId, Clip(newId(), pt.playbackFile, "Phone (recovered)", pt.approxStart.coerceAtLeast(0), 0, frames, frames, channels))
+                msg = "Recovered an interrupted session: the phone audio (${app.booth.model.formatTime(frames)})" +
+                    (if (f.exists()) " and the microphone" else "") + ". The two are not lined up with each other — check the timing."
+            }
         }
         save(np)
         return np to msg
