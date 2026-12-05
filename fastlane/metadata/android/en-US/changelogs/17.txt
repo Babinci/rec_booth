@@ -1,0 +1,8 @@
+First public release.
+
+• Background recording over a beat, with Stop & save from the notification.
+• Multitrack editing, loops, repeated takes and phrase-by-phrase comping.
+• Latency measurement and placement controls.
+• REAPER, DAWproject, stems, WAV and M4A exports.
+• Bluetooth latency handling and Mic + Phone capture in testing.
+• No account, ads, analytics or network permission.
