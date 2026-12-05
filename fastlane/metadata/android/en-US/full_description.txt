@@ -1,0 +1,14 @@
+rec_booth is a focused recording app for rap and vocals over a beat. The beat keeps playing and your take keeps recording when the screen is off or another app is in front.
+
+Features:
+• Record in the background with a foreground-service notification and Stop & save action.
+• Import WAV, MP3, M4A, FLAC and OGG beats.
+• Edit multiple tracks, move and trim takes, split clips, nudge timing and undo changes.
+• Loop a section, record repeated passes, compare takes and build phrase-by-phrase comps.
+• Handle latency with hardware audio timestamps, an automatic measurement and manual offset controls.
+• Export to REAPER, DAWproject, stems ZIP, WAV or M4A.
+• Use USB microphones and optional Mic + Phone capture.
+
+Bluetooth latency handling and Mic + Phone capture are still being tested across devices.
+
+The app requires no account, displays no ads and includes no analytics. It has no network permission; recordings stay on the device until you export or share them.
